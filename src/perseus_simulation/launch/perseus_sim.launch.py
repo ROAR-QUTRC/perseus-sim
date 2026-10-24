@@ -52,6 +52,13 @@ def generate_launch_description():
             default_value="true",
             description="If false, the rover turns with no skid-steer slip",
         ),
+        # Forwarded to gazebo.launch.py, which documents them.
+        DeclareLaunchArgument("random_start", default_value="true"),
+        DeclareLaunchArgument("random_seed", default_value="-1"),
+        DeclareLaunchArgument("start_margin", default_value="0.8"),
+        DeclareLaunchArgument("initial_pose_x", default_value="-1.125"),
+        DeclareLaunchArgument("initial_pose_y", default_value="1.125"),
+        DeclareLaunchArgument("initial_pose_yaw", default_value="1.5708"),
         # Same choices and default as perseus-v3's perseus.launch.py.
         DeclareLaunchArgument(
             "bucket_controller",
@@ -87,6 +94,12 @@ def generate_launch_description():
             "use_sim_time": use_sim_time,
             "headless": LaunchConfiguration("headless"),
             "skid_slip": LaunchConfiguration("skid_slip"),
+            "random_start": LaunchConfiguration("random_start"),
+            "random_seed": LaunchConfiguration("random_seed"),
+            "start_margin": LaunchConfiguration("start_margin"),
+            "initial_pose_x": LaunchConfiguration("initial_pose_x"),
+            "initial_pose_y": LaunchConfiguration("initial_pose_y"),
+            "initial_pose_yaw": LaunchConfiguration("initial_pose_yaw"),
         }.items(),
     )
     rsp_launch = IncludeLaunchDescription(

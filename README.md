@@ -35,6 +35,20 @@ pixi run sim
 This builds the colcon workspace (incrementally) and then runs
 `ros2 launch perseus_simulation perseus_sim.launch.py`.
 
+### Starting pose
+
+As in the competition rules, the rover spawns at a random position and heading
+inside the starting zone on every launch, and the chosen pose is printed as
+`[gazebo.launch] random start: ...`. Useful arguments:
+
+```
+ros2 launch perseus_simulation perseus_sim.launch.py random_seed:=7      # repeat a draw
+ros2 launch perseus_simulation perseus_sim.launch.py random_start:=false \
+    initial_pose_x:=-1.125 initial_pose_y:=1.125 initial_pose_yaw:=1.5708  # fixed pose
+```
+
+`start_margin` (default 0.8 m) keeps the rover that far from the zone's edges.
+
 ## Terminal 2: Control Perseus via keyboard
 
 ```
