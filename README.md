@@ -35,6 +35,22 @@ pixi run sim
 This builds the colcon workspace (incrementally) and then runs
 `ros2 launch perseus_simulation perseus_sim.launch.py`.
 
+### Starting pose
+
+The rover spawns at the fixed pose `initial_pose_x/y/yaw` (default -3.5, -3.0,
+0.0). `random_start:=true` instead draws a random position and heading inside
+the Lunabotics starting zone (X -2.25..0, Y 0..2.25), which is laid out for the
+arena world on `feature/lunabotics-arena`; the chosen pose is printed as
+`[gazebo.launch] random start: ...`.
+
+```
+ros2 launch perseus_simulation perseus_sim.launch.py \
+    initial_pose_x:=0.0 initial_pose_y:=0.0 initial_pose_yaw:=1.5708     # other fixed pose
+ros2 launch perseus_simulation perseus_sim.launch.py random_start:=true random_seed:=7
+```
+
+`start_margin` (default 0.8 m) keeps a random start that far from the zone's edges.
+
 ## Terminal 2: Control Perseus via keyboard
 
 ```

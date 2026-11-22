@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
-  <xacro:macro name="perseus" params="prefix">
+  <xacro:macro name="perseus" params="prefix payload:=none">
     <!-- Motors Properties -->
     <xacro:property name="motors_y_offset" value="0.035"/>  
     <xacro:property name="motors_z_offset" value="-0.25"/>  
@@ -48,10 +48,7 @@
     <xacro:property name="bar_width" value="0.03"/>
     <xacro:property name="bar_height" value="0.03"/>
 
-    <!-- 2D and 3D LIDAR Properties -->
-    <xacro:property name="laser_2d_mass" value="0.1"/>
-    <xacro:property name="laser_2d_radius" value="0.04"/>
-    <xacro:property name="laser_2d_length" value="0.04"/>
+    <!-- 3D LIDAR Properties -->
     <xacro:property name="livox_mass" value="0.2"/>
     <xacro:property name="livox_radius" value="0.04"/>
     <xacro:property name="livox_length" value="0.04"/>
@@ -64,10 +61,12 @@
     <!-- chassis origin is the centre of its front face at the bottom, so x near 0 is the
          front and z above chassis_height clears the deck -->
     <xacro:property name="sensor_mount_x_offset" value="0.0"/>
-    <xacro:property name="sensor_mount_y_offset" value="0.0"/>
+    <xacro:property name="sensor_mount_y_offset" value="0.015"/>
     <xacro:property name="sensor_mount_z_offset" value="${chassis_height + 0.05}"/>
-    <!-- nose-down tilt of the Livox: positive pitch swings its +x axis towards -z -->
-    <xacro:property name="livox_pitch" value="${pi/4}"/>
+    <!-- nose-down tilt of the Livox base plate, applied at livox_base_joint in
+         sensor_mount.urdf.xacro: positive pitch swings its +x axis towards -z. The
+         sensor is fixed to the plate, so this aims the LiDAR. Zero leaves it level. -->
+    <xacro:property name="lidar_angle" value="${7*pi/36}"/>
 
     <!-- ADD COMPONENTS -->
     <xacro:include filename="$(find perseus_description)/urdf/inertia_macros.xacro"/>
@@ -78,6 +77,8 @@
     <xacro:include filename="$(find perseus_description)/urdf/rocker.urdf.xacro"/>
     <xacro:include filename="$(find perseus_description)/urdf/sensors.urdf.xacro"/>
     <xacro:include filename="$(find perseus_description)/urdf/sensor_mount.urdf.xacro"/>
+    <xacro:include filename="$(find perseus_description)/urdf/bucket.urdf.xacro"/>
+    <xacro:include filename="$(find perseus_description)/urdf/bucket.gazebo.xacro"/>
     <xacro:include filename="$(find perseus_description)/urdf/camera_d455_gazebo.xacro"/>
     <xacro:include filename="$(find realsense2_description)/urdf/_d455.urdf.xacro"/>
 
@@ -85,18 +86,18 @@
     <link name="${prefix}base_link"/>
 
     <joint name="${prefix}chassis_joint" type="fixed"> <!-- Joint Connect base_link and chassis -->
-      <origin xyz="${chassis_length} 0.0 ${chassis_z_offset}" rpy="0.0 0.0 0.0"/>
+      <origin xyz="${0.0} 0.0 ${chassis_z_offset}" rpy="0.0 0.0 0.0"/>
       <parent link="${prefix}base_link"/>
       <child link="${prefix}chassis"/>
     </joint>
 
-    <link name="${prefix}base_footprint"/>
-
-    <joint name="base_footprint_joint" type="fixed">
-        <parent link="${prefix}base_link"/>
-        <child link="${prefix}base_footprint"/>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-    </joint>
+    <!--
+      No base_footprint link here on purpose. footprint_broadcaster's
+      flat_footprint_broadcaster publishes odom -> base_footprint at runtime, and a
+      static base_link -> base_footprint from robot_state_publisher would give the frame
+      a second parent, which TF rejects. The frame is produced by that node, not by the
+      model.
+    -->
 
     <!-- ADD 2 ROCKERS (INCLUDING 4 MOTORS + 4 WHEELS) -->
     <xacro:rocker prefix="" side="left"/>
@@ -112,11 +113,13 @@
     <!-- Livox and RealSense both hang off the mast: see sensor_mount.urdf.xacro -->
     <xacro:sensor_mount prefix="${prefix}"/>
 
-    <joint name="${prefix}laser_2d_joint" type="fixed">
-      <parent link="${prefix}chassis"/>
-      <child link="${prefix}laser_2d_frame"/>
-      <origin xyz="-0.15 0 0.25" rpy="0 0 0"/>
-    </joint>
+    <!-- payload:=bucket attaches the bucket to the chassis: the mount, lift arms,
+         bucket, jaw and rams (bucket.urdf.xacro, from perseus-v3), plus the Gazebo
+         ram followers (bucket.gazebo.xacro) -->
+    <xacro:if value="${payload == 'bucket'}">
+      <xacro:bucket prefix="${prefix}"/>
+      <xacro:bucket_gazebo prefix="${prefix}"/>
+    </xacro:if>
 
   </xacro:macro>
   

@@ -1,65 +1,119 @@
 <?xml version="1.0"?>
+<!--
+  Gazebo sensors for the RealSense D455.
+
+  All are always_on false, so gz renders them only while something is
+  subscribed - the same pattern the Livox uses in sensors.urdf.xacro. That
+  matters a lot here: with the sensors rendering unconditionally, the whole
+  simulation dropped to RTF 0.395 and the Livox fell from 9.8 Hz to 3.87 Hz.
+  Rendering is the dominant cost in this world, so paying for a stream nobody
+  is subscribed to is pure waste.
+
+  Resolution and FOV are matched to this robot's actual driver config
+  (sensors/config/realsense.yaml in perseus-v3) rather than picked for sim
+  performance, since vision/stereo_odometry reads camera_info intrinsics and a
+  mismatched FOV or resolution silently changes the scale/geometry it
+  recovers relative to what it'd see on real hardware:
+    - infra1/infra2: 848x480 (depth_module.infra_profile), ~87 deg horizontal
+      FOV (Intel D455 depth-module datasheet spec; not derivable from
+      anything in this repo).
+    - color: 424x240 (rgb_camera.color_profile), ~90 deg horizontal FOV
+      (Intel D455 RGB-module datasheet spec).
+
+  update_rate is 15 Hz on all four, NOT the real driver's 30 Hz for
+  infra1/infra2, because this sim is rendering-bound: with stereo_odometry
+  subscribed, 848x480 @ 30 Hz alone dragged the sim down to Livox 4.32 Hz
+  (RTF ~0.43) and infra1 itself couldn't even hit its configured 30 Hz,
+  measured at ~13 Hz actual. 15 Hz only affects VO tracking quality (smaller
+  effective baseline motion per matched frame), not the intrinsics/scale
+  correctness the resolution and FOV above are responsible for, so it is the
+  cheaper knob to give up first. Bump back to 30 if this sim ever runs on
+  hardware that can render it without starving Livox.
+-->
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
 
   <xacro:macro name="camera_d455_gazebo" params="name:=camera">
 
+    <!--
+      Plain colour camera, not an rgbd_camera. It was rgbd, which renders a
+      depth pass and a point cloud alongside the image; nothing in the
+      Lunabotics stack wants either. vision/aruco_detector reads only the colour
+      image and its camera_info.
+
+      Consequence worth knowing: this removes
+      /camera/camera/aligned_depth_to_color/image_raw, which was the rgbd
+      sensor's depth output and is what cube_detector uses in its
+      depth_estimation_mode "depth_image". cube_detector is not launched by
+      localisation or navigation and there are no cubes in Lunabotics, but if
+      you do run vision.launch.py against this sim, set depth_estimation_mode
+      to "none" or switch this sensor back to rgbd_camera.
+
+      Topic naming, confirmed against a running sim rather than assumed. A
+      camera sensor publishes the image at <topic> and its info at the SIBLING
+      path - the last element replaced by camera_info - which is the same shape
+      the infra1/infra2 cameras already use. So <topic> is
+      /camera/camera/color/image and the info lands on
+      /camera/camera/color/camera_info, both unchanged from what rgbd produced.
+      The bridge entries did not need to move.
+    -->
     <gazebo reference="${name}_color_frame">
-      <sensor name="rgbd_camera" type="rgbd_camera">
+      <sensor name="color_camera" type="camera">
         <pose>0 0 0 0 0 0</pose>
         <visualize>true</visualize>
-        <update_rate>30</update_rate>
-        <always_on>true</always_on>
+        <update_rate>15</update_rate>
+        <always_on>false</always_on>
         <camera>
-          <horizontal_fov>1.089</horizontal_fov>
+          <horizontal_fov>1.5708</horizontal_fov>
           <image>
-            <width>640</width>
-            <height>480</height>
+            <width>424</width>
+            <height>240</height>
           </image>
           <clip>
             <near>0.05</near>
             <far>10.0</far>
           </clip>
+          <!--
+            0x0FFFFFFE: everything except bit 0, which lunabotics_zones uses for
+            its GUI-only zone outlines. Without this the sensor ranges against
+            those annotation visuals - they have no collision, but gz sensors see
+            rendered geometry, not collision geometry.
+          -->
+          <visibility_mask>268435454</visibility_mask>
         </camera>
-        <topic>/${name}/${name}/color</topic>
+        <topic>/${name}/${name}/color/image</topic>
         <gz_frame_id>${name}_color_optical_frame</gz_frame_id>
       </sensor>
     </gazebo>
 
-    <!-- Depth Camera -->
-    <gazebo reference="${name}_depth_frame">
-      <sensor name="depth_camera" type="depth_camera">
-        <pose>0 0 0 0 0 0</pose>
-        <visualize>false</visualize>
-        <update_rate>30</update_rate>
-        <always_on>true</always_on>
-        <camera>
-          <horizontal_fov>1.089</horizontal_fov>
-          <image>
-            <width>640</width>
-            <height>480</height>
-          </image>
-          <clip>
-            <near>0.05</near>
-            <far>10.0</far>
-          </clip>
-        </camera>
-        <topic>/${name}/${name}/depth</topic>
-        <gz_frame_id>${name}_depth_optical_frame</gz_frame_id>
-      </sensor>
-    </gazebo>
+    <!--
+      Standalone depth camera: REMOVED, not commented out.
 
+      It published /camera/camera/depth (bridged to depth/image_rect_raw,
+      depth/camera_info and depth/color/points) and nothing subscribed to any of
+      them, so it was rendering a second 640x480 depth pass for nobody. The depth
+      cube_detector actually reads,
+      /camera/camera/aligned_depth_to_color/image_raw, comes from the
+      rgbd_camera above, which produces colour and depth from one sensor.
+
+      Deleted rather than commented because the block contained its own XML
+      comment explaining visibility_mask, and nested comments are not legal XML -
+      commenting it out silently broke the whole xacro parse. Recover it from git
+      history if you want the unaligned depth stream the real D455 driver also
+      publishes; note it is aligned to camera_depth_frame rather than to colour,
+      which is why cube_detector wants the aligned one.
+    -->
 
     <!-- Left IR Camera -->
     <gazebo reference="${name}_infra1_frame">
       <sensor name="ir_left_camera" type="camera">
         <pose>0 0 0 0 0 0</pose>
         <visualize>false</visualize>
-        <update_rate>30</update_rate>
-        <always_on>true</always_on>
+        <update_rate>15</update_rate>
+        <always_on>false</always_on>
         <camera>
-          <horizontal_fov>1.089</horizontal_fov>
+          <horizontal_fov>1.5184</horizontal_fov>
           <image>
-            <width>640</width>
+            <width>848</width>
             <height>480</height>
             <format>L_INT8</format>
           </image>
@@ -67,8 +121,15 @@
             <near>0.05</near>
             <far>100</far>
           </clip>
+          <!--
+            0x0FFFFFFE: everything except bit 0, which lunabotics_zones uses for
+            its GUI-only zone outlines. Without this the sensor ranges against
+            those annotation visuals - they have no collision, but gz sensors see
+            rendered geometry, not collision geometry.
+          -->
+          <visibility_mask>268435454</visibility_mask>
         </camera>
-        <topic>/${name}/${name}/infra1/image_raw</topic>
+        <topic>/${name}/${name}/infra1/image_rect_raw</topic>
         <gz_frame_id>${name}_infra1_optical_frame</gz_frame_id>
       </sensor>
     </gazebo>
@@ -78,12 +139,12 @@
       <sensor name="ir_right_camera" type="camera">
         <pose>0 0 0 0 0 0</pose>
         <visualize>false</visualize>
-        <update_rate>30</update_rate>
-        <always_on>true</always_on>
+        <update_rate>15</update_rate>
+        <always_on>false</always_on>
         <camera>
-          <horizontal_fov>1.089</horizontal_fov>
+          <horizontal_fov>1.5184</horizontal_fov>
           <image>
-            <width>640</width>
+            <width>848</width>
             <height>480</height>
             <format>L_INT8</format>
           </image>
@@ -91,8 +152,33 @@
             <near>0.05</near>
             <far>100</far>
           </clip>
+          <!--
+            0x0FFFFFFE: everything except bit 0, which lunabotics_zones uses for
+            its GUI-only zone outlines. Without this the sensor ranges against
+            those annotation visuals - they have no collision, but gz sensors see
+            rendered geometry, not collision geometry.
+          -->
+          <visibility_mask>268435454</visibility_mask>
+          <!--
+            Stereo baseline, in metres, for the Tx term of this camera's own
+            camera_info.P (REP 104: P[3] = -fx * baseline on the right/second camera
+            of a pair; the left camera's Tx conventionally stays 0, so this element
+            is deliberately only on infra2, not infra1). gz::sensors::CameraSensor
+            does NOT derive this from the URDF: there is no code path that measures
+            the actual distance between infra1_frame and infra2_frame and feeds it in.
+            It is a plain SDF field (CameraSensor::Baseline()/SetBaseline()) that
+            defaults to something unrelated to this robot's geometry if left unset.
+            Confirmed live, subscribing to infra2/camera_info's p field: without this
+            element the reported baseline was about 36 mm, not the 95 mm
+            d455_cam_depth_to_infra2_offset actually places the two cameras at, in
+            realsense2_description's own _d455.urdf.xacro. That is silently wrong
+            scale for any stereo algorithm that reads baseline from camera_info
+            rather than from TF, e.g. vision/stereo_odometry's
+            baseline_from_right_projection().
+          -->
+          <baseline>0.095</baseline>
         </camera>
-        <topic>/${name}/${name}/infra2/image_raw</topic>
+        <topic>/${name}/${name}/infra2/image_rect_raw</topic>
         <gz_frame_id>${name}_infra2_optical_frame</gz_frame_id>
       </sensor>
     </gazebo>

@@ -9,8 +9,8 @@
     extends backwards in -x and upwards in +z from that origin. "Front of the chassis,
     a bit above" is therefore x near 0 and z a little over chassis_height.
 
-    Both sensors hang off sensor_mount rather than off chassis, so re-siting the mast
-    only means changing sensor_mount_*_offset.
+    Both sensors hang off sensor_mount rather than off chassis (the Livox through
+    livox_base), so re-siting the mast only means changing sensor_mount_*_offset.
   -->
   <xacro:macro name="sensor_mount" params="prefix:=^">
     <link name="${prefix}sensor_mount">
@@ -20,6 +20,12 @@
         <xacro:box_inertia m="${sensor_mount_mass}" x="${sensor_mount_length}" y="${sensor_mount_width}" z="${sensor_mount_height}"/>
       </inertial>
 
+      <visual>
+        <origin xyz="${-0.023} ${0.005} ${-0.035}" rpy="0.0 0.0 ${pi/2}"/>
+        <geometry>
+          <mesh scale="1.0 1.0 1.0" filename="file://$(find perseus_description)/meshes/sensor_mount.dae"/>
+        </geometry>
+      </visual>
     </link>
 
     <joint name="${prefix}sensor_mount_joint" type="fixed">
@@ -29,29 +35,121 @@
     </joint>
 
     <!--
-      Livox MID-360, on top of the mast and pitched nose-down by livox_pitch.
+      Plate on top of the mast that the Livox bolts onto. lidar_angle is applied here, and
+      the sensor is fixed to the plate, so the two tilt together: a positive pitch about +y
+      takes the plate, and with it the sensor +x axis, towards -z, pointing the LiDAR
+      forwards and down. Re-aiming the LiDAR means changing lidar_angle and nothing else.
+    -->
+    <link name="${prefix}livox_base">
+      <visual>
+        <origin xyz="${-0.082} 0.0 ${0.002}" rpy="${pi/2} 0.0 ${pi}"/>
+        <geometry>
+          <mesh scale="1.0 1.0 1.0" filename="file://$(find perseus_description)/meshes/lidar_base.dae"/>
+        </geometry>
+      </visual>
+    </link>
+    <joint name="${prefix}livox_base_joint" type="fixed">
+      <parent link="${prefix}sensor_mount"/>
+      <child link="${prefix}livox_base"/>
+      <origin xyz="0.024 0.0 0.061" rpy="0.0 ${lidar_angle} 0.0"/>
+    </joint>
 
-      A positive pitch about +y takes the sensor +x axis towards -z, so this points the
-      LiDAR forwards and down. The IMU-LiDAR extrinsic in the fast_lio config is internal
-      to the sensor housing and is unaffected by how the housing is mounted.
+    <!--
+      Livox MID-360 itself. The mesh and the collision cylinder are offset down by 20 mm
+      because the sensor frame sits above the housing floor; the rpy on the visual only
+      aligns the exported mesh with that frame.
+
+      The Gazebo gpu_lidar and IMU sensors that drive this link live in
+      sensors.urdf.xacro, which references it by name.
+    -->
+    <link name="${prefix}livox_frame">
+      <inertial>
+        <origin xyz="0 0.0 0.0" rpy="${pi/2} 0.0 ${pi}"/>
+        <mass value="${livox_mass}"/>
+        <xacro:box_inertia m="${livox_mass}" x="${livox_length}" y="${livox_radius}" z="${livox_radius}"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0.0 -0.02" rpy="${pi/2} 0.0 ${pi}"/>
+        <geometry>
+          <mesh scale="1.0 1.0 1.0" filename="file://$(find perseus_description)/meshes/mid-360.dae"/>
+        </geometry>
+        <material name="black"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0.0 -0.02" rpy="0.0 0.0 0.0"/>
+        <geometry>
+          <cylinder radius="${livox_radius}" length="${livox_length}"/>
+        </geometry>
+      </collision>
+    </link>
+
+    <!--
+      Livox MID-360, seated on livox_base. The joint only offsets it across the plate and
+      adds no rotation of its own, so the sensor inherits the plate's tilt. The IMU-LiDAR
+      extrinsic (livox_imu_joint below) is internal to the sensor housing and is unaffected
+      by how the housing is mounted.
+
+      The -pi/2 yaw is not mesh alignment: the sensor is physically seated on the plate
+      rotated a quarter turn, so TF has to say so. livox_ros_driver2 stamps every cloud
+      frame_id: livox_frame, which means this joint's orientation is what orients every
+      point downstream; get it wrong and the whole point cloud is rotated.
+
+      96a84d2 removed this yaw (PR #17, fix/livox-frame-yaw) to stop base_link starting
+      90 degrees off odom, and that reversed the trade. The LIO does compose
+      T_map_base = T_map_imu * T_imu_lidar * T_lidar_base with livox_frame -> base_link read
+      from TF (BIEVR-LIO's base.odom_in_base), so the yaw does land in base_link's reported
+      orientation (which base.heading_at_base now corrects for), but odom has no
+      absolute yaw reference (see the imu0 notes in autonomy_bringup/config/ekf_config.yaml),
+      so the odom frame is defined by wherever the robot started and a 90 degree offset in it
+      is cosmetic. A rotated point cloud is not. What has to agree is the cloud and the pose,
+      and only keeping the real mounting rotation here achieves that.
+
+      Mesh alignment is the pi on the <visual> and <inertial> origins above; the two move
+      together, so changing one without the other makes the model lie about the frame.
     -->
     <joint name="${prefix}laser_joint" type="fixed">
-      <parent link="${prefix}sensor_mount"/>
+      <parent link="${prefix}livox_base"/>
       <child link="${prefix}livox_frame"/>
-      <origin xyz="0.0 0.0 0.1" rpy="0.0 ${livox_pitch} 0.0"/>
+      <origin xyz="${-0.038} 0.0 0.064" rpy="${0.0} 0.0 ${-pi/2}"/>
+    </joint>
+
+    <!--
+      The IMU inside the Livox housing, and where the Gazebo imu sensor is attached (see
+      sensors.urdf.xacro). A pure frame: no visual, no collision, no inertial, because
+      nothing about the robot's mass or appearance depends on it.
+
+      The MID-360 datasheet puts the IMU at (11.0, 23.29, -44.12) mm from the LiDAR origin,
+      in LiDAR coordinates, with no rotation between them. Modelling it here rather than
+      leaving the simulated IMU sitting exactly on livox_frame does two things: the
+      simulator matches the real sensor, and BIEVR-LIO can read the extrinsic back out of
+      TF (calibration.from_tf) in simulation exactly as it does on the robot, instead of
+      needing a separate identity extrinsic stated in the sim config.
+
+      Kept identical to the same joint in perseus-v3's description package, which is the
+      copy the real robot runs.
+
+      Note the sign. The LIO configs express this extrinsic the other way round, as the
+      LiDAR origin in IMU coordinates, so they carry the negation of these numbers.
+    -->
+    <link name="${prefix}livox_imu_frame"/>
+
+    <joint name="${prefix}livox_imu_joint" type="fixed">
+      <parent link="${prefix}livox_frame"/>
+      <child link="${prefix}livox_imu_frame"/>
+      <origin xyz="0.011 0.02329 ${-0.04412}" rpy="0.0 0.0 0.0"/>
     </joint>
 
     <!-- RealSense D455, on the front face of the mast, looking straight ahead -->
     <xacro:sensor_d455 parent="${prefix}sensor_mount" name="camera" use_nominal_extrinsics="true">
-      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <origin xyz="0.035 0.0 0.006" rpy="0.0 0.0 0.0"/>
     </xacro:sensor_d455>
     <!--
-      The D455 links above are kept so the TF tree matches the real robot, but the
-      Gazebo camera sensors are deliberately not instantiated: they cost rendering
-      time and nothing in the SLAM pipeline consumes them. Re-enable by restoring
-      the line below.
+      Gazebo camera sensors for the D455. Previously left out because nothing in
+      the SLAM pipeline consumed them and they cost rendering time; re-enabled
+      because vision/aruco_detector now needs the colour stream to find the
+      fiducials on the arena's 80/20 rail (lunabotics_fiducials).
     -->
-    <!-- <xacro:camera_d455_gazebo name="camera"/> -->
+    <xacro:camera_d455_gazebo name="camera"/>
   </xacro:macro>
 
 </robot>

@@ -10,42 +10,142 @@
   ros_type_name: "tf2_msgs/msg/TFMessage"
   gz_type_name: "gz.msgs.Pose_V"
   direction: GZ_TO_ROS
-- ros_topic_name: "gazebo_odom"
-  gz_topic_name: "odom"
-  ros_type_name: "nav_msgs/msg/Odometry"
-  gz_type_name: "gz.msgs.Odometry"
-  direction: GZ_TO_ROS
 - ros_topic_name: "joint_states"
   gz_topic_name: "joint_state"
   ros_type_name: "sensor_msgs/msg/JointState"
   gz_type_name: "gz.msgs.Model"
   direction: GZ_TO_ROS
-# 2D lidar: no Gazebo sensor is instantiated (see sensors.urdf.xacro), so there is
-# nothing to bridge on "scan".
-# 3D lidar
-- ros_topic_name: "scan_3d"
-  gz_topic_name: "scan_3d"
-  ros_type_name: "sensor_msgs/msg/LaserScan"
-  gz_type_name: "gz.msgs.LaserScan"
-  direction: GZ_TO_ROS
-- ros_topic_name: "imu"
-  gz_topic_name: "imu"
-  ros_type_name: "sensor_msgs/msg/Imu"
-  gz_type_name: "gz.msgs.IMU"
-  direction: GZ_TO_ROS
+# The only sensor data this stack consumes is the RealSense D455 and the Livox
+# MID-360, bridged below. Everything else Gazebo could offer (ground-truth
+# odom, a duplicate scan_3d/imu pair under bare topic names superseded by
+# /livox/lidar and /livox/imu further down) has been dropped.
 # ─── RealSense D455 ──────────────────────────────────────────────────────────
-# The D455 Gazebo sensors are not instantiated (see sensor_mount.urdf.xacro), so
-# there is nothing to bridge for color / depth / infra1 / infra2. The camera links
-# still exist in the URDF, so TF is unaffected. If the cameras are re-enabled,
-# restore these entries from git history.
+# Every camera entry is lazy: the bridge only subscribes to the gz topic once a
+# ROS subscriber appears. That is what makes always_on false in
+# camera_d455_gazebo.xacro actually pay off - a non-lazy bridge is itself a
+# subscriber, so gz renders all four sensors forever whether or not anything
+# consumes them. Measured on this world with the rover spawned:
+#
+#     no cameras at all                        RTF 0.98   Livox 9.8 Hz
+#     4 cameras, always_on true                RTF 0.395  Livox 3.87 Hz
+#     always_on false, bridge NOT lazy         RTF 0.657  Livox 7.07 Hz
+#
+# Re-enabled alongside xacro:camera_d455_gazebo. vision/aruco_detector reads
+# /camera/camera/color/image_raw and, with use_camera_info true, the matching
+# camera_info; cube_detector reads aligned_depth_to_color. The infra1/infra2
+# pairs are bridged for parity with the real driver's topic set, but nothing
+# currently subscribes to them.
+# ─── RGB Color Camera ───────────────────────────────────────────────────────
+- ros_topic_name: "/camera/camera/color/image_raw"
+  gz_topic_name: "/camera/camera/color/image"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+  lazy: true
+- ros_topic_name: "/camera/camera/color/camera_info"
+  gz_topic_name: "/camera/camera/color/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+  lazy: true
+# ─── Depth Camera ────────────────────────────────────────────────────────────
+# No depth at all any more. The standalone depth_camera sensor is gone, and the
+# colour sensor is a plain camera rather than an rgbd_camera, so there is no
+# aligned_depth_to_color either. See camera_d455_gazebo.xacro.
+# ─── Infra1 (Left IR) ────────────────────────────────────────────────────────
+# Named image_rect_raw, not image_raw, even though nothing here actually
+# rectifies anything: a synthetic pinhole camera has zero distortion, so the
+# raw render already is the rectified image. Naming it to match lets every
+# consumer (vision/stereo_odometry included) use the real driver's topic name
+# unmodified, with no sim-only remap.
+- ros_topic_name: "/camera/camera/infra1/image_rect_raw"
+  gz_topic_name: "/camera/camera/infra1/image_rect_raw"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+  lazy: true
+- ros_topic_name: "/camera/camera/infra1/camera_info"
+  gz_topic_name: "/camera/camera/infra1/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+  lazy: true
+# ─── Infra2 (Right IR) ───────────────────────────────────────────────────────
+- ros_topic_name: "/camera/camera/infra2/image_rect_raw"
+  gz_topic_name: "/camera/camera/infra2/image_rect_raw"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+  lazy: true
+- ros_topic_name: "/camera/camera/infra2/camera_info"
+  gz_topic_name: "/camera/camera/infra2/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS
+  lazy: true
 # ─── Livox MID-360 ───────────────────────────────────────────────────────────
-- ros_topic_name: "/livox/lidar"
-  gz_topic_name: "/scan_3d/points"
+# The dense gpu_lidar grid, not the cloud the stack reads: livox_pattern_sampler.py
+# samples it along the MID-360's scan pattern and publishes /livox/lidar. Lazy, so
+# the lidar only renders while the sampler is running.
+- ros_topic_name: "/livox/lidar_dense"
+  gz_topic_name: "/scan_3d_dense/points"
   ros_type_name: "sensor_msgs/msg/PointCloud2"
   gz_type_name: "gz.msgs.PointCloudPacked"
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: "/livox/imu"
   gz_topic_name: "/scan_3d/imu"
   ros_type_name: "sensor_msgs/msg/Imu"
   gz_type_name: "gz.msgs.IMU"
+  direction: GZ_TO_ROS
+# ─── Excavation bucket ───────────────────────────────────────────────────────
+# bucket_lift_joint, bucket_tilt_joint and bucket_jaw_joint are ros2_control
+# joints, commanded through the controllers in bucket_controllers.yaml rather
+# than over the bridge.
+#
+# Ram followers. bucket_ram_follower solves each ram's angle and extension in
+# closed form from the lift/tilt/jaw joint angles and publishes them here; the
+# Gazebo position controllers in perseus_description/urdf/bucket.gazebo.xacro
+# consume them. Both lift rams listen on the same pair, as do both jaw rams.
+- ros_topic_name: "/bucket/ram_lift/cmd_angle"
+  gz_topic_name: "/bucket/ram_lift/cmd_angle"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+- ros_topic_name: "/bucket/ram_lift/cmd_extend"
+  gz_topic_name: "/bucket/ram_lift/cmd_extend"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+- ros_topic_name: "/bucket/ram_tilt/cmd_angle"
+  gz_topic_name: "/bucket/ram_tilt/cmd_angle"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+- ros_topic_name: "/bucket/ram_tilt/cmd_extend"
+  gz_topic_name: "/bucket/ram_tilt/cmd_extend"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+- ros_topic_name: "/bucket/ram_jaw/cmd_angle"
+  gz_topic_name: "/bucket/ram_jaw/cmd_angle"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+- ros_topic_name: "/bucket/ram_jaw/cmd_extend"
+  gz_topic_name: "/bucket/ram_jaw/cmd_extend"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: ROS_TO_GZ
+# RegolithDig (src/regolith_dig.cpp): kg of regolith in the bucket, and a JSON
+# status line (load, totals dug / dumped / in the berm area, cut depth, drag).
+- ros_topic_name: "regolith/bucket_kg"
+  gz_topic_name: "/regolith/bucket_kg"
+  ros_type_name: "std_msgs/msg/Float64"
+  gz_type_name: "gz.msgs.Double"
+  direction: GZ_TO_ROS
+- ros_topic_name: "regolith/status"
+  gz_topic_name: "/regolith/status"
+  ros_type_name: "std_msgs/msg/String"
+  gz_type_name: "gz.msgs.StringMsg"
   direction: GZ_TO_ROS

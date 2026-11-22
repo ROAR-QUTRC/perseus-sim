@@ -1,52 +1,11 @@
 <?xml version="1.0"?>
 <robot name="lidar" xmlns:xacro="http://ros.org/wiki/xacro">
 
-<!-- 3D LIDAR (Existing - Livox MID-360) -->
-<link name="${prefix}livox_frame">
-    <inertial>
-        <origin xyz="0 0.0 0.0" rpy="${pi/2} 0.0 ${pi}"/>
-        <mass value="${livox_mass}"/>
-        <xacro:box_inertia m="${livox_mass}" x="${livox_length}" y="${livox_radius}" z="${livox_radius}"/>
-    </inertial>
-    <visual>
-        <origin xyz="0 0.0 -0.02" rpy="${pi/2} 0.0 ${pi}"/>
-        <geometry>
-            <mesh scale="1.0 1.0  1.0" filename="file://$(find perseus_description)/meshes/mid-360.dae"/>
-        </geometry>
-        <material name="black"/>
-    </visual>
-    <collision>
-        <origin xyz="0 0.0 -0.02" rpy="0.0 0.0 0.0"/>
-        <geometry>
-            <cylinder radius="${livox_radius}" length="${livox_length}"/>
-        </geometry>
-    </collision>
-</link>
-
-<!-- 2D LIDAR -->
-<link name="${prefix}laser_2d_frame">
-    <inertial>
-        <origin xyz="0 0 0"/>
-        <mass value="${laser_2d_mass}"/>
-        <xacro:box_inertia m="${laser_2d_mass}" x="${laser_2d_length}" y="${laser_2d_radius}" z="${laser_2d_radius}"/>
-    </inertial>
-
-    <visual>
-        <origin xyz="0 0 0"/>
-        <geometry>
-            <cylinder radius="${laser_2d_radius}" length="${laser_2d_length}"/>
-        </geometry>
-        <material name="blue">
-            <color rgba="0.0 0.0 1.0 1.0"/>
-        </material>
-    </visual>
-    <collision>
-        <geometry>
-            <cylinder radius="0.04" length="0.04"/>
-        </geometry>
-    </collision>
-</link>
-
+<!--
+  Gazebo sensors for the Livox MID-360. The livox_frame link itself is declared in
+  sensor_mount.urdf.xacro, next to the mast it is mounted on; these blocks only attach
+  simulated hardware to it by name.
+-->
 
 <!-- Simulating the Livox MID-360 -->
 <gazebo reference="${prefix}livox_frame">
@@ -56,25 +15,31 @@
     <specular>0.1 0.1 0.1 1</specular>
   </material>
   <sensor name="${prefix}lidar_sensor" type="gpu_lidar">
-    <topic>scan_3d</topic>
-    <!-- MID-360 frame rate is 10 Hz typical; 720x32 samples at 10 Hz gives
-         230k points/s, close to the real 200k points/s (first return) -->
+    <topic>scan_3d_dense</topic>
+    <!-- Not the cloud the stack sees. gpu_lidar can only render a regular grid, and the
+         real MID-360 scans a non-repetitive rosette that fills its field of view over
+         several frames. This grid is the dense depth source that
+         perseus_description/scripts/livox_pattern_sampler.py samples along the real
+         MID-360 beam directions (UnitySensors' Mid-360 scan pattern), 20,000 points a
+         frame, to publish /livox/lidar. Rays are 0.25 deg x 0.33 deg, so every pattern
+         direction lands within half a cell of a rendered ray.
+         The sampler's h_samples, v_samples and angle limits must match this block. -->
     <update_rate>10</update_rate>
     <always_on>false</always_on>
     <visualize>false</visualize>
     <ray>
       <scan>
         <horizontal>
-          <samples>720</samples>
+          <samples>1440</samples>
           <resolution>1</resolution>
           <min_angle>-3.14159</min_angle>
           <max_angle>3.14159</max_angle>
         </horizontal>
         <!-- Angle Simulating the Livox MID-360 -->
-        <vertical> 
-          <samples>32</samples>
-          <min_angle>-0.1222</min_angle>     <!-- –7° in radians -->
-          <max_angle>0.9076</max_angle>      <!-- +52° in radians -->
+        <vertical>
+          <samples>192</samples>
+          <min_angle>-0.13</min_angle>       <!-- -7.45 deg: MID-360 floor is -7.2 -->
+          <max_angle>0.915</max_angle>       <!-- +52.4 deg: MID-360 ceiling is +52.2 -->
         </vertical>
       </scan>
       <range>
@@ -84,29 +49,27 @@
         <max>40.0</max>
         <resolution>0.013</resolution>
       </range>
+      <!--
+        0x0FFFFFFE: everything except bit 0, which lunabotics_zones uses for
+        its GUI-only zone outlines. Without this the sensor ranges against
+        those annotation visuals - they have no collision, but gz sensors see
+        rendered geometry, not collision geometry.
+      -->
+      <visibility_mask>268435454</visibility_mask>
     </ray>
     <gz_frame_id>${prefix}livox_frame</gz_frame_id>
   </sensor>
 </gazebo>
 
-<!-- 2D LIDAR SENSOR (Traditional 2D Laser Scanner) -->
-<gazebo reference="${prefix}laser_2d_frame">
-  <material>
-    <ambient>0.0 0.0 1.0 1</ambient>
-    <diffuse>0.0 0.0 1.0 1</diffuse>
-    <specular>0.0 0.0 1.0 1</specular>
-  </material>
-  <!--
-    No gpu_lidar sensor here on purpose. A 360 deg gpu_lidar costs roughly 400 ms
-    per frame on this machine regardless of ray count, and a second one drops the
-    real-time factor to ~0.2 without adding anything SLAM needs. The link is kept
-    so the TF tree and rviz configs are unchanged; re-add a <sensor> block here if
-    a 2D scan is ever actually required.
-  -->
-</gazebo>
 
-
-<gazebo reference="${prefix}livox_frame">
+<!--
+  The IMU is attached to livox_imu_frame, not to livox_frame: it lives 4.4 cm inside the
+  housing from the LiDAR origin, and sensor_mount.urdf.xacro now says so. Attaching it here
+  is what makes that offset real in simulation rather than just present in TF, so anything
+  that reads the LiDAR-IMU extrinsic out of the description gets the same answer in Gazebo
+  as on the robot.
+-->
+<gazebo reference="${prefix}livox_imu_frame">
     <material>Gazebo/Grey</material>
     <sensor name="${prefix}lidar_imu" type="imu">
         <always_on>1</always_on>
@@ -116,7 +79,7 @@
         <visualize>true</visualize>
         <topic>/scan_3d/imu</topic>
         <!-- Add frame id to imu sensor (achieving correct frame association)-->
-        <gz_frame_id>${prefix}livox_frame</gz_frame_id>
+        <gz_frame_id>${prefix}livox_imu_frame</gz_frame_id>
     </sensor>
 </gazebo>
 

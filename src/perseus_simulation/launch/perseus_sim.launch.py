@@ -8,6 +8,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import (
     PathJoinSubstitution,
     LaunchConfiguration,
+    PythonExpression,
 )
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.actions import Node
@@ -21,6 +22,9 @@ def generate_launch_description():
     # ARGUMENTS
     use_sim_time = LaunchConfiguration("use_sim_time")
     launch_ekf = LaunchConfiguration("launch_ekf")
+    payload = LaunchConfiguration("payload")
+    bucket_controller = LaunchConfiguration("bucket_controller")
+    is_bucket = PythonExpression(["'", payload, "' == 'bucket'"])
 
     arguments = [
         DeclareLaunchArgument(
@@ -32,6 +36,45 @@ def generate_launch_description():
             "launch_ekf",
             default_value="false",
             description="If true, launch the EKF filter node",
+        ),
+        DeclareLaunchArgument(
+            "payload",
+            default_value="bucket",
+            description="Which payload to attach to the rover; 'none' for the bare rover",
+        ),
+        DeclareLaunchArgument(
+            "headless",
+            default_value="false",
+            description="If true, run Gazebo without its GUI window",
+        ),
+        DeclareLaunchArgument(
+            "skid_slip",
+            default_value="true",
+            description="If false, the rover turns with no skid-steer slip",
+        ),
+        # Forwarded to gazebo.launch.py, which documents them.
+        DeclareLaunchArgument("random_start", default_value="false"),
+        DeclareLaunchArgument("random_seed", default_value="-1"),
+        DeclareLaunchArgument("start_margin", default_value="0.8"),
+        DeclareLaunchArgument("initial_pose_x", default_value="-3.5"),
+        DeclareLaunchArgument("initial_pose_y", default_value="-3.0"),
+        DeclareLaunchArgument("initial_pose_yaw", default_value="0.0"),
+        # Same choices and default as perseus-v3's perseus.launch.py.
+        DeclareLaunchArgument(
+            "bucket_controller",
+            default_value="bucket_trajectory_controller",
+            choices=[
+                "none",
+                "bucket_trajectory_controller",
+                "bucket_lift_controller",
+                "bucket_tilt_controller",
+                "bucket_jaw_controller",
+            ],
+            description=(
+                "payload:=bucket only. ros2_control controller that commands the "
+                "bucket, spawned into the payloads namespace as on the real robot. "
+                "'none' spawns nothing and leaves the bucket joints uncommanded"
+            ),
         ),
     ]
     # IMPORTED LAUNCH FILES
@@ -49,6 +92,14 @@ def generate_launch_description():
         ),
         launch_arguments={
             "use_sim_time": use_sim_time,
+            "headless": LaunchConfiguration("headless"),
+            "skid_slip": LaunchConfiguration("skid_slip"),
+            "random_start": LaunchConfiguration("random_start"),
+            "random_seed": LaunchConfiguration("random_seed"),
+            "start_margin": LaunchConfiguration("start_margin"),
+            "initial_pose_x": LaunchConfiguration("initial_pose_x"),
+            "initial_pose_y": LaunchConfiguration("initial_pose_y"),
+            "initial_pose_yaw": LaunchConfiguration("initial_pose_yaw"),
         }.items(),
     )
     rsp_launch = IncludeLaunchDescription(
@@ -66,6 +117,7 @@ def generate_launch_description():
         launch_arguments={
             "use_sim_time": use_sim_time,
             "hardware_plugin": "gz_ros2_control/GazeboSimSystem",
+            "payload": payload,
         }.items(),
     )
     controllers_launch = IncludeLaunchDescription(
@@ -90,9 +142,76 @@ def generate_launch_description():
     # conservative fallback for slower first runs or heavier worlds; if startup
     # sequencing changes, this is the place to tune or replace with an event-
     # driven trigger.
+    # The bucket shares the drive's controller_manager (gz_ros2_control runs one
+    # per model), and its controller is spawned in the root namespace, as
+    # perseus-v3's controllers.launch.py does, so the action is
+    # /<controller>/follow_joint_trajectory, which mission_bt_server expects.
+    # Its parameters come from bucket_controllers.yaml via the plugin.
+    bucket_controller_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=[
+            bucket_controller,
+        ],
+        parameters=[{"use_sim_time": use_sim_time}],
+        condition=IfCondition(
+            PythonExpression(
+                [
+                    "'",
+                    payload,
+                    "' == 'bucket' and '",
+                    bucket_controller,
+                    "' != 'none'",
+                ]
+            )
+        ),
+    )
     controllers_launch_delayed = TimerAction(
         period=10.0,
-        actions=[controllers_launch],
+        actions=[controllers_launch, bucket_controller_spawner],
+    )
+    # Drives the bucket's rams so they track the linkage. Cosmetic: the rams
+    # carry no mass or collision, so the sim is correct without it - they just
+    # hold their pose. See perseus_description/scripts/bucket_ram_follower.py for
+    # why Gazebo cannot do this itself.
+    bucket_ram_follower = Node(
+        package="perseus_description",
+        executable="bucket_ram_follower.py",
+        name="bucket_ram_follower",
+        parameters=[{"use_sim_time": use_sim_time}],
+        output="both",
+        condition=IfCondition(is_bucket),
+    )
+    # /payloads/joint_states_deg, as on the real robot, where payloads'
+    # bucket.launch.py runs this node on the bucket's own /payloads/joint_states.
+    # The sim has no /payloads/joint_states, so it reads /joint_states, filtered
+    # to the three driven joints. Debug output only; nothing consumes it.
+    bucket_joint_states_deg = Node(
+        package="perseus_description",
+        executable="joint_states_deg.py",
+        namespace="payloads",
+        parameters=[
+            {
+                "use_sim_time": use_sim_time,
+                "joints": [
+                    "bucket_lift_joint",
+                    "bucket_tilt_joint",
+                    "bucket_jaw_joint",
+                ],
+            }
+        ],
+        remappings=[("joint_states", "/joint_states")],
+        output="both",
+        condition=IfCondition(is_bucket),
+    )
+    # Turns the dense gpu_lidar grid into the MID-360's non-repetitive scan on
+    # /livox/lidar. See the script for why gpu_lidar cannot do that itself.
+    livox_pattern_sampler = Node(
+        package="perseus_description",
+        executable="livox_pattern_sampler.py",
+        name="livox_pattern_sampler",
+        parameters=[{"use_sim_time": use_sim_time}],
+        output="both",
     )
     rviz_config = PathJoinSubstitution(
         [FindPackageShare("perseus_simulation"), "rviz", "view.rviz"]
@@ -166,7 +285,10 @@ def generate_launch_description():
         ekf_delayed,
         rosbridge_launch,
         twist_mux_launch,
-        rviz,
+        bucket_ram_follower,
+        livox_pattern_sampler,
+        bucket_joint_states_deg,
+        # rviz,
     ]
 
     return LaunchDescription(arguments + launch_files)

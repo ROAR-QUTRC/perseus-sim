@@ -17,6 +17,24 @@ platforms = ["linux-64"]
 [activation.env]
 GZ_SIM_SYSTEM_PLUGIN_PATH = "$CONDA_PREFIX/lib"
 GZ_SIM_RESOURCE_PATH = "$CONDA_PREFIX/share"
+# `gz` is a Ruby CLI that discovers its subcommands from the yaml files in
+# GZ_CONFIG_PATH -- `gz sim` exists only because $CONDA_PREFIX/share/gz/sim8.yaml
+# does. Unlike the two paths above, this one is inherited rather than set, so a
+# value from the outer shell wins. The perseus-v3 devenv exports
+#
+#   GZ_CONFIG_PATH=/nix/store/...-ros-jazzy-gz-cmake-vendor-.../share/gz:
+#                  /nix/store/...-ros-env/share/gz
+#
+# and neither directory ships sim8.yaml (the ros-env has only sdformat14.yaml).
+# `eval "$(devenv hook bash)"` in ~/.bashrc enters that shell on `cd`, so running
+# `pixi run sim` from a terminal that has visited perseus-v3 poisons the variable.
+# `gz sim` is then an unknown subcommand: gz prints its usage text and exits 255
+# about 70 ms in, before the "Gazebo Sim Server" banner. Nothing else notices --
+# what you see is ros_gz_sim repeating "Requesting list of world names." forever
+# and the controller spawners never finding /controller_manager, the same
+# symptom as the Ruby gem leak described in scripts/pixi-run.sh.
+# Setting it here overwrites whatever the outer shell had.
+GZ_CONFIG_PATH = "$CONDA_PREFIX/share/gz"
 
 # ---------------------------------------------------------------------------
 # Tasks
@@ -43,7 +61,13 @@ cmd = "bash scripts/pixi-run.sh colcon build --symlink-install --event-handlers 
 [tasks.sim]
 description = "Build and launch the Perseus Gazebo simulation"
 depends-on = ["build"]
-cmd = "bash scripts/pixi-run.sh bash -c 'source install/setup.bash && ros2 launch perseus_simulation perseus_sim.launch.py'"
+# `"$@"` plus the trailing `--` forward anything after `pixi run sim` on to
+# `ros2 launch`, so `pixi run sim payload:=none` works. Without them pixi
+# appends the extra args to the OUTER command line, where they become
+# positional args of `bash -c` ($0, $1, ...) and are silently dropped: the sim
+# comes up with defaults and nothing warns you. The `--` takes $0 so the first
+# real argument lands in $1, where "$@" picks it up.
+cmd = "bash scripts/pixi-run.sh bash -c 'source install/setup.bash && ros2 launch perseus_simulation perseus_sim.launch.py \"$@\"' --"
 
 [tasks.teleop]
 description = "Drive the rover with the keyboard (run in a second terminal)"
@@ -81,6 +105,8 @@ ros-jazzy-controller-manager = "*"
 ros-jazzy-diff-drive-controller = "*"
 ros-jazzy-mecanum-drive-controller = "*"
 ros-jazzy-joint-state-broadcaster = "*"
+# bucket controllers (perseus_simulation/config/bucket_controllers.yaml)
+ros-jazzy-joint-trajectory-controller = "*"
 ros-jazzy-robot-state-publisher = "*"
 ros-jazzy-xacro = "*"
 

@@ -5,6 +5,7 @@ from launch.actions import (
     OpaqueFunction,
     SetEnvironmentVariable,
 )
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
     PathJoinSubstitution,
@@ -12,14 +13,29 @@ from launch.substitutions import (
 )
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+import math
 import os
+import random
+import re
+import tempfile
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import (
+    get_package_prefix,
+    get_package_share_directory,
+)
+
+
+# Starting zone in the world frame (guidebook Origin Point at the centre of the
+# front wall), as in models/lunabotics_zones.
+START_ZONE_X = (-2.25, 0.0)
+START_ZONE_Y = (0.0, 2.25)
 
 
 def generate_launch_description():
     # ARGUMENTS
     gz_world = LaunchConfiguration("gz_world", default="perseus_arc_world.world")
+    headless = LaunchConfiguration("headless")
+    skid_slip = LaunchConfiguration("skid_slip")
 
     # CONFIG + DATA FILES
     gz_bridge_params = PathJoinSubstitution(
@@ -38,6 +54,49 @@ def generate_launch_description():
             description="The world file from `perseus_simulation` to use",
         ),
         DeclareLaunchArgument(
+            "headless",
+            default_value="false",
+            description=(
+                "If true, run only the Gazebo server, with no GUI window. The "
+                "lidar and cameras still render, offscreen"
+            ),
+        ),
+        DeclareLaunchArgument(
+            "skid_slip",
+            default_value="true",
+            description=(
+                "If false, drop the world's SkidSlip plugin so the rover turns "
+                "exactly as its wheels command, with no slip"
+            ),
+        ),
+        # random_start:=true draws a random position and heading inside the
+        # Lunabotics starting zone (START_ZONE_X/Y). That box is laid out for the
+        # arena world (feature/lunabotics-arena), so this world defaults to the
+        # fixed initial_pose_* arguments below.
+        DeclareLaunchArgument(
+            "random_start",
+            default_value="false",
+            description=(
+                "If true, spawn at a random x, y and yaw inside the starting zone "
+                "(ignoring initial_pose_x/y/yaw); if false, use initial_pose_*"
+            ),
+        ),
+        DeclareLaunchArgument(
+            "random_seed",
+            default_value="-1",
+            description="Seed for random_start, to repeat a draw; -1 picks a new one each launch",
+        ),
+        DeclareLaunchArgument(
+            "start_margin",
+            default_value="0.8",
+            description=(
+                "random_start only: how far, in metres, the spawn point stays from "
+                "each edge of the starting zone, so the whole rover (about 0.9 x "
+                "0.78 m plus the bucket) is inside the zone at any heading"
+            ),
+        ),
+        # Fixed spawn pose, used when random_start is false.
+        DeclareLaunchArgument(
             "initial_pose_x",
             default_value="-3.5",
             description="Initial X position of the robot",
@@ -49,7 +108,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "initial_pose_z",
-            default_value="0.3",
+            default_value="0.35",
             description="Initial Z position of the robot",
         ),
         DeclareLaunchArgument(
@@ -70,16 +129,64 @@ def generate_launch_description():
     resource_path = os.pathsep.join(
         p for p in (model_path, existing_resource_path) if p
     )
+    # Our own gz systems (RegolithDig) install to <prefix>/lib.
+    plugin_path = os.pathsep.join(
+        p
+        for p in (
+            os.path.join(get_package_prefix("perseus_simulation"), "lib"),
+            os.environ.get("GZ_SIM_SYSTEM_PLUGIN_PATH", ""),
+        )
+        if p
+    )
     set_env = [
         SetEnvironmentVariable("PROJ_IGNORE_CELESTIAL_BODY", "YES"),
         # Ensure the model path is set correctly for Gazebo
         SetEnvironmentVariable("GZ_SIM_RESOURCE_PATH", resource_path),
+        SetEnvironmentVariable("GZ_SIM_SYSTEM_PLUGIN_PATH", plugin_path),
     ]
+    # On a hybrid-graphics laptop GL defaults to the integrated GPU, and this
+    # world is rendering-bound (gpu_lidar plus three cameras): on the Intel iGPU
+    # it ran at RTF ~0.4, so every sensor published at ~40% of its rate. These
+    # ask glvnd for the NVIDIA driver instead (PRIME render offload), for both
+    # the GUI (GLX) and --headless-rendering (EGL). Skipped when the NVIDIA
+    # driver is absent, where they would leave GL with no vendor at all.
+    nvidia_egl_vendor = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+    if os.path.exists(nvidia_egl_vendor):
+        set_env += [
+            SetEnvironmentVariable("__NV_PRIME_RENDER_OFFLOAD", "1"),
+            SetEnvironmentVariable("__GLX_VENDOR_LIBRARY_NAME", "nvidia"),
+            SetEnvironmentVariable("__EGL_VENDOR_LIBRARY_FILENAMES", nvidia_egl_vendor),
+        ]
 
     # IMPORTED LAUNCH FILES
     def gz_launch(context):
         # Perform the world path substitution
         performed_gz_world_path = gz_world_path.perform(context)
+        # Without slip, load a copy of the world with the SkidSlip plugin cut
+        # out. The world finds its models by model:// URI, so the copy can
+        # live anywhere.
+        if not IfCondition(skid_slip).evaluate(context):
+            with open(performed_gz_world_path) as f:
+                world = f.read()
+            world, removed = re.subn(
+                r'<plugin\b[^>]*filename="SkidSlip"[^>]*>.*?</plugin>',
+                "",
+                world,
+                flags=re.S,
+            )
+            if removed:
+                with tempfile.NamedTemporaryFile(
+                    "w", suffix=".world", delete=False
+                ) as f:
+                    f.write(world)
+                performed_gz_world_path = f.name
+        # -s runs the server alone. The gpu_lidar and cameras still need a
+        # renderer, which --headless-rendering gives them without a display.
+        server_only = (
+            "-s --headless-rendering "
+            if IfCondition(headless).evaluate(context)
+            else ""
+        )
 
         gz_launch = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -94,7 +201,7 @@ def generate_launch_description():
                 ]
             ),
             launch_arguments={
-                "gz_args": f"-r -v 4 {performed_gz_world_path}",
+                "gz_args": f"{server_only}-r -v 4 {performed_gz_world_path}",
             }.items(),
         )
 
@@ -112,28 +219,48 @@ def generate_launch_description():
         output="both",
     )
 
-    # Spawn entity with initial pose parameters
-    gz_spawn_entity = Node(
-        package="ros_gz_sim",
-        executable="create",
-        arguments=[
-            "-topic",
-            "robot_description",
-            "-name",
-            "perseus",
-            "-allow_renaming",
-            "true",
-            "-x",
-            LaunchConfiguration("initial_pose_x"),  # X position
-            "-y",
-            LaunchConfiguration("initial_pose_y"),  # Y position
-            "-z",
-            LaunchConfiguration("initial_pose_z"),  # Z position
-            "-Y",
-            LaunchConfiguration("initial_pose_yaw"),  # Yaw orientation
-        ],
-        output="both",
-    )
+    # Spawn entity at a random pose in the starting zone, or at initial_pose_*.
+    def spawn(context):
+        if IfCondition(LaunchConfiguration("random_start")).evaluate(context):
+            seed = int(LaunchConfiguration("random_seed").perform(context))
+            rng = random.Random(None if seed < 0 else seed)
+            margin = float(LaunchConfiguration("start_margin").perform(context))
+            x = rng.uniform(START_ZONE_X[0] + margin, START_ZONE_X[1] - margin)
+            y = rng.uniform(START_ZONE_Y[0] + margin, START_ZONE_Y[1] - margin)
+            yaw = rng.uniform(-math.pi, math.pi)
+            print(
+                f"[gazebo.launch] random start: x={x:.3f} y={y:.3f} "
+                f"yaw={yaw:.3f} rad ({math.degrees(yaw):.0f} deg)"
+            )
+        else:
+            x = LaunchConfiguration("initial_pose_x").perform(context)
+            y = LaunchConfiguration("initial_pose_y").perform(context)
+            yaw = LaunchConfiguration("initial_pose_yaw").perform(context)
+        return [
+            Node(
+                package="ros_gz_sim",
+                executable="create",
+                arguments=[
+                    "-topic",
+                    "robot_description",
+                    "-name",
+                    "perseus",
+                    "-allow_renaming",
+                    "true",
+                    "-x",
+                    str(x),
+                    "-y",
+                    str(y),
+                    "-z",
+                    LaunchConfiguration("initial_pose_z"),
+                    "-Y",
+                    str(yaw),
+                ],
+                output="both",
+            )
+        ]
+
+    gz_spawn_entity = OpaqueFunction(function=spawn)
 
     nodes = [
         gz_bridge,

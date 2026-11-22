@@ -23,6 +23,18 @@
       filename="gz-sim-imu-system"
       name="gz::sim::systems::Imu">
     </plugin>
+    <!-- Skid-steer slip (perseus_simulation src/skid_slip.cpp): on sand the real
+         rover yaws far slower than its wheels command. yaw_efficiency is the
+         fraction of the commanded turn it achieves: 1.0 turns exactly as
+         commanded (plugin does nothing), 0.25 turns at a quarter of it. Change
+         it while the sim runs with
+           gz topic -t /skid_slip/yaw_efficiency -m gz.msgs.Double -p 'data: 0.2'
+         or launch with skid_slip:=false for the old, perfectly gripping sim. -->
+    <plugin
+      filename="SkidSlip"
+      name="perseus_simulation::SkidSlip">
+      <yaw_efficiency>0.25</yaw_efficiency>
+    </plugin>
 
     <physics type="ode">
       <real_time_update_rate>1000.0</real_time_update_rate>
