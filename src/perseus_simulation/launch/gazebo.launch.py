@@ -19,6 +19,8 @@ import random
 import re
 import tempfile
 
+import yaml
+
 from ament_index_python.packages import (
     get_package_prefix,
     get_package_share_directory,
@@ -30,10 +32,33 @@ from ament_index_python.packages import (
 START_ZONE_X = (-2.25, 0.0)
 START_ZONE_Y = (0.0, 2.25)
 
+# Coloured 10 cm cubes (as in the old world), dropped at random spots on the
+# ARC 2026 sand pit (x -12.65..17.35, y -3.2..21.95, less CUBE_MARGIN) every
+# launch, clear of the lander and the rover's spawn point.
+CUBE_COLOURS = {
+    "red": "0.7 0 0",
+    "green": "0 0.6 0",
+    "blue": "0 0 0.7",
+    "grey": "0.5 0.5 0.5",
+}
+CUBE_AREA_X = (-12.65, 17.35)
+CUBE_AREA_Y = (-3.2, 21.95)
+CUBE_MARGIN = 1.0
+CUBE_DROP_Z = 1.8        # above the highest sand, so they fall onto it
+CUBE_CLEAR_LANDER = 3.2  # m from the lander centre (deck + ramp)
+CUBE_CLEAR_ROVER = 2.0   # m from the rover spawn point
+CUBE_SDF = """<sdf version="1.9"><model name="cube_{name}"><pose>0 0 0 0 0 0</pose>
+<link name="link"><inertial><mass>0.1</mass><inertia><ixx>0.000167</ixx><iyy>0.000167</iyy>
+<izz>0.000167</izz></inertia></inertial>
+<collision name="c"><geometry><box><size>0.1 0.1 0.1</size></box></geometry></collision>
+<visual name="v"><geometry><box><size>0.1 0.1 0.1</size></box></geometry>
+<material><ambient>{rgb} 1</ambient><diffuse>{rgb} 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+</visual></link></model></sdf>"""
+
 
 def generate_launch_description():
     # ARGUMENTS
-    gz_world = LaunchConfiguration("gz_world", default="perseus_arc_world.world")
+    gz_world = LaunchConfiguration("gz_world", default="arc2026_world.sdf")
     headless = LaunchConfiguration("headless")
     skid_slip = LaunchConfiguration("skid_slip")
 
@@ -95,15 +120,16 @@ def generate_launch_description():
                 "0.78 m plus the bucket) is inside the zone at any heading"
             ),
         ),
-        # Fixed spawn pose, used when random_start is false.
+        # Fixed spawn pose, used when random_start is false. Default is the
+        # origin of the ARC 2026 scan (open flat sand in arc2026_world.sdf).
         DeclareLaunchArgument(
             "initial_pose_x",
-            default_value="-3.5",
+            default_value="0.0",
             description="Initial X position of the robot",
         ),
         DeclareLaunchArgument(
             "initial_pose_y",
-            default_value="-3.0",
+            default_value="0.0",
             description="Initial Y position of the robot",
         ),
         DeclareLaunchArgument(
@@ -115,6 +141,20 @@ def generate_launch_description():
             "initial_pose_yaw",
             default_value="0.0",
             description="Initial yaw of the robot",
+        ),
+        DeclareLaunchArgument(
+            "cube_seed",
+            default_value="-1",
+            description="Seed for the random cube positions, to repeat a layout; -1 picks new ones each launch",
+        ),
+        DeclareLaunchArgument(
+            "spawn_on_lander",
+            default_value="false",
+            description=(
+                "arc2026_world.sdf only: spawn on the lander deck, facing down "
+                "its ramp (pose from config/arc2026_lander_spawn.yaml). "
+                "Overrides random_start and initial_pose_*"
+            ),
         ),
     ]
 
@@ -219,9 +259,59 @@ def generate_launch_description():
         output="both",
     )
 
-    # Spawn entity at a random pose in the starting zone, or at initial_pose_*.
+    lander_file = os.path.join(
+        get_package_share_directory("perseus_simulation"),
+        "config",
+        "arc2026_lander_spawn.yaml",
+    )
+
+    def cube_nodes(context, rover_xy):
+        seed = int(LaunchConfiguration("cube_seed").perform(context))
+        rng = random.Random(None if seed < 0 else seed)
+        with open(lander_file) as f:
+            lander = yaml.safe_load(f)
+        keep_out = [
+            ((lander["x"], lander["y"]), CUBE_CLEAR_LANDER),
+            (rover_xy, CUBE_CLEAR_ROVER),
+        ]
+        nodes = []
+        for name, rgb in CUBE_COLOURS.items():
+            while True:
+                cx = rng.uniform(CUBE_AREA_X[0] + CUBE_MARGIN, CUBE_AREA_X[1] - CUBE_MARGIN)
+                cy = rng.uniform(CUBE_AREA_Y[0] + CUBE_MARGIN, CUBE_AREA_Y[1] - CUBE_MARGIN)
+                if all(math.dist((cx, cy), p) > r for p, r in keep_out):
+                    break
+            print(f"[gazebo.launch] cube {name}: x={cx:.2f} y={cy:.2f}")
+            nodes.append(
+                Node(
+                    package="ros_gz_sim",
+                    executable="create",
+                    arguments=[
+                        "-string", CUBE_SDF.format(name=name, rgb=rgb),
+                        "-name", f"cube_{name}",
+                        "-x", f"{cx:.3f}",
+                        "-y", f"{cy:.3f}",
+                        "-z", str(CUBE_DROP_Z),
+                        "-Y", f"{rng.uniform(-math.pi, math.pi):.3f}",
+                    ],
+                    output="both",
+                )
+            )
+        return nodes
+
+    # Spawn the rover on the lander, at a random pose in the starting zone, or
+    # at initial_pose_*; then the cubes.
     def spawn(context):
-        if IfCondition(LaunchConfiguration("random_start")).evaluate(context):
+        z = LaunchConfiguration("initial_pose_z").perform(context)
+        if IfCondition(LaunchConfiguration("spawn_on_lander")).evaluate(context):
+            with open(lander_file) as f:
+                pose = yaml.safe_load(f)
+            x, y, z, yaw = pose["x"], pose["y"], pose["z"], pose["yaw"]
+            print(
+                f"[gazebo.launch] spawn on lander: x={x:.3f} y={y:.3f} "
+                f"z={z:.3f} yaw={yaw:.3f} rad ({math.degrees(yaw):.0f} deg)"
+            )
+        elif IfCondition(LaunchConfiguration("random_start")).evaluate(context):
             seed = int(LaunchConfiguration("random_seed").perform(context))
             rng = random.Random(None if seed < 0 else seed)
             margin = float(LaunchConfiguration("start_margin").perform(context))
@@ -252,13 +342,13 @@ def generate_launch_description():
                     "-y",
                     str(y),
                     "-z",
-                    LaunchConfiguration("initial_pose_z"),
+                    str(z),
                     "-Y",
                     str(yaw),
                 ],
                 output="both",
             )
-        ]
+        ] + cube_nodes(context, (float(x), float(y)))
 
     gz_spawn_entity = OpaqueFunction(function=spawn)
 

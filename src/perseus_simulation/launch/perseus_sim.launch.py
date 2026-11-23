@@ -56,9 +56,11 @@ def generate_launch_description():
         DeclareLaunchArgument("random_start", default_value="false"),
         DeclareLaunchArgument("random_seed", default_value="-1"),
         DeclareLaunchArgument("start_margin", default_value="0.8"),
-        DeclareLaunchArgument("initial_pose_x", default_value="-3.5"),
-        DeclareLaunchArgument("initial_pose_y", default_value="-3.0"),
+        DeclareLaunchArgument("initial_pose_x", default_value="0.0"),
+        DeclareLaunchArgument("initial_pose_y", default_value="0.0"),
         DeclareLaunchArgument("initial_pose_yaw", default_value="0.0"),
+        DeclareLaunchArgument("spawn_on_lander", default_value="false"),
+        DeclareLaunchArgument("cube_seed", default_value="-1"),
         # Same choices and default as perseus-v3's perseus.launch.py.
         DeclareLaunchArgument(
             "bucket_controller",
@@ -100,6 +102,8 @@ def generate_launch_description():
             "initial_pose_x": LaunchConfiguration("initial_pose_x"),
             "initial_pose_y": LaunchConfiguration("initial_pose_y"),
             "initial_pose_yaw": LaunchConfiguration("initial_pose_yaw"),
+            "spawn_on_lander": LaunchConfiguration("spawn_on_lander"),
+            "cube_seed": LaunchConfiguration("cube_seed"),
         }.items(),
     )
     rsp_launch = IncludeLaunchDescription(

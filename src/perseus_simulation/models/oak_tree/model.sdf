@@ -1,0 +1,50 @@
+<?xml version="1.0"?>
+<!-- Oak tree from Gazebo Fuel (OpenRobotics/models/Oak tree, CC0 1.0).
+     Scaled 1.8x (about 12 m tall). Collides as its trunk only: the original
+     collided with the whole mesh, canopy included. -->
+<sdf version="1.9">
+  <model name="oak_tree">
+    <static>true</static>
+    <link name="link">
+      <collision name="trunk">
+        <pose>0 -0.15 2.0 0 0 0</pose>
+        <geometry><cylinder><radius>0.55</radius><length>4.0</length></cylinder></geometry>
+      </collision>
+      <visual name="branch">
+        <geometry>
+          <mesh>
+            <uri>model://oak_tree/meshes/oak_tree.dae</uri>
+            <submesh><name>Branch</name></submesh>
+            <scale>1.8 1.8 1.8</scale>
+          </mesh>
+        </geometry>
+        <material>
+          <double_sided>true</double_sided>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr>
+            <metal>
+              <albedo_map>model://oak_tree/materials/textures/branch_diffuse.png</albedo_map>
+            </metal>
+          </pbr>
+        </material>
+      </visual>
+      <visual name="bark">
+        <geometry>
+          <mesh>
+            <uri>model://oak_tree/meshes/oak_tree.dae</uri>
+            <submesh><name>Bark</name></submesh>
+            <scale>1.8 1.8 1.8</scale>
+          </mesh>
+        </geometry>
+        <material>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr>
+            <metal>
+              <albedo_map>model://oak_tree/materials/textures/bark_diffuse.png</albedo_map>
+            </metal>
+          </pbr>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>
