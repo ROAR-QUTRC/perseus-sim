@@ -34,3 +34,9 @@ pixi run teleop   # in a second terminal: drive with the keyboard
 ```
 
 See the README on each branch for full setup instructions and launch options.
+
+## Contributing
+
+Base your work on the competition branch it is for, and open the pull request
+against that branch, not `main`. The two branches have diverged, so a fix that
+both need has to be applied to each one.
